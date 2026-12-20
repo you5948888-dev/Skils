@@ -7,7 +7,13 @@
 子命令：
     init        [--project DIR] [--force]   脚手架记录目录与模板文件
     next-round  [--project DIR]             轮次 +1 并输出新轮号
-    status      [--project DIR]             统计轮次与各类记录条数
+    status      [--project DIR]             统计轮次/记录条数并核对账实一致性
+
+status 退出码（硬判据，判负不是提示）：
+    0  账实一致，且无未还款的门禁延期
+    1  记录漂移（轮次重复/断档、state.json 与纪要最大轮号不符、
+       spec 状态未标等）——先补齐再继续
+    2  记录一致，但有未还款的门禁延期（交付状态：未验收）
 
 示例：
     python iteration_log.py init --project ./my-app
@@ -132,6 +138,23 @@ MINUTES_TEMPLATE = """# 讨论纪要
 -->
 """
 
+GATES_TEMPLATE = """# 门禁与延期账本
+
+> 规则：每轮快检必过（目标 ≤1–2 分钟）；全量门禁按节点执行（里程碑 / 合并前 / 发版前 / 连续 N 轮 / 风险面变更 / 夜间 CI）。
+> 用户因耗时叫暂停 = 正当延期，但必须登记并写明解锁条件；未还款项 status 会计入，交付状态为「未验收」。
+> 延期期间读数只能写「快检通过 / 全量未执行」；全量读数与单独跑过的子集读数分字段记录。
+> 状态列填 进行中 / 已还款；还款后填还款轮次。
+
+| # | 起始轮 | 覆盖轮次 | 延期门 | 原因 | 裁定人 | 解锁条件 | 还款轮次 | 状态 |
+|---|--------|----------|--------|------|--------|----------|----------|------|
+
+<!-- 数据行格式（状态填 进行中；还款后改成 已还款 并填还款轮次，一行一条）：
+
+| 1 | 120 | 120-125 | 全量回归+全量变异 | 单次约 1 小时，用户叫停 | 用户 | 下次合并前 |  | 进行中 |
+
+-->
+"""
+
 SPEC_TEMPLATE = """# 需求规格（R1~Rn）
 
 > 用途：把第 0 轮专家讨论的产出收敛成可验收的需求基线——指令博弈、守卫测试、迭代验收都以它为准。
@@ -151,6 +174,7 @@ SPEC_TEMPLATE = """# 需求规格（R1~Rn）
 
 TEMPLATES = {
     "spec.md": SPEC_TEMPLATE,
+    "gates.md": GATES_TEMPLATE,
     "gap-list.md": GAP_LIST_TEMPLATE,
     "out-of-scope.md": OUT_OF_SCOPE_TEMPLATE,
     "decisions.md": DECISIONS_TEMPLATE,
@@ -257,6 +281,30 @@ def spec_stats(text):
     return total, open_n, done_n
 
 
+def minute_rounds(text):
+    """返回 minutes.md 中所有 '## 第 N 轮' 的轮号列表（保留顺序与重复）。"""
+    return [int(m) for m in re.findall(r"^##\s*第\s*(\d+)\s*轮", clean_text(text), re.MULTILINE)]
+
+
+def gate_stats(text):
+    """统计 gates.md：返回 (总条数, 已还款数, 进行中行文本列表)。"""
+    total = repaid = 0
+    open_rows = []
+    for cells in iter_table_rows(text):
+        if any(kw in c for c in cells for kw in ("起始轮", "延期门")):
+            continue
+        row_text = " ".join(cells).strip()
+        if not row_text:
+            continue
+        total += 1
+        status_cell = cells[-1] if cells else ""
+        if "已还款" in status_cell:
+            repaid += 1
+        else:
+            open_rows.append(row_text)
+    return total, repaid, open_rows
+
+
 # --------------------------------------------------------------------------
 # 子命令
 # --------------------------------------------------------------------------
@@ -300,6 +348,7 @@ def cmd_init(args):
     print("       提示：零起点项目先走 playbook §0A（第 0 轮专家讨论 → 需求规格 spec.md）")
     print("       已有项目先完成 §0 顶级对标，把差距写入 gap-list.md")
     print("       下一步：已有项目执行 next-round 取轮号；零起点项目直接在 minutes.md 写 '## 第 0 轮'")
+    print("       门禁耗时 / 延期 / 还款写入 gates.md；status 会核对账实并给退出码 0/1/2")
     return 0
 
 
@@ -332,41 +381,99 @@ def cmd_status(args):
 
     decisions = count_headings(read_text(rdir / "decisions.md"), r"^##\s*D\d+")
     evidence = count_headings(read_text(rdir / "evidence.md"), r"^##\s*#\d+")
-    rounds = count_headings(read_text(rdir / "minutes.md"), r"^##\s*第\s*\d+\s*轮")
+    rounds_list = minute_rounds(read_text(rdir / "minutes.md"))
+    rounds_unique = sorted(set(rounds_list))
+    rounds = len(rounds_list)
+    max_heading_round = max(rounds_unique) if rounds_unique else 0
     gap_open, gap_closed = gap_stats(read_text(rdir / "gap-list.md"))
     gap_total = gap_open + gap_closed
     out_scope = count_filled_rows(read_text(rdir / "out-of-scope.md"), ("事项", "理由"))
     spec_total, spec_open, spec_done = spec_stats(read_text(rdir / "spec.md"))
+    gate_total, gate_repaid, gate_open_rows = gate_stats(read_text(rdir / "gates.md"))
+    gate_open = len(gate_open_rows)
 
     print("迭代状态总览")
     print("  项目目录：" + str(Path(args.project).resolve()))
     print(f"  当前轮次：第 {current_round} 轮")
-    print(f"  讨论纪要：{rounds} 轮")
+    print(f"  讨论纪要：{rounds} 节（去重 {len(rounds_unique)} 轮，最大轮号 {max_heading_round}）")
     print(f"  需求规格：{spec_total} 条需求（未实现 {spec_open} / 已实现并验证 {spec_done}）")
     print(f"  决策记录：{decisions} 条")
     print(f"  实证登记：{evidence} 条")
     print(f"  差距清单：共 {gap_total} 项（未闭环 {gap_open} / 已清零 {gap_closed}）")
     print(f"  明确不做：{out_scope} 条")
+    print(f"  门禁账本：延期 {gate_total} 项（已还款 {gate_repaid} / 进行中 {gate_open}）")
 
-    warnings = []
-    if current_round == 0 and rounds > 0 and spec_total == 0:
-        warnings.append("第 0 轮已有纪要但需求规格为空——请把讨论产出整理成 spec.md（每条带可验收标准与出处）")
+    errors = []   # 账实漂移：硬错误，返回 1
+    notes = []    # 提醒：不单独决定退出码
+
+    # --- 轮次重复 ---
+    seen = set()
+    dups = []
+    for r in rounds_list:
+        if r in seen and r not in dups:
+            dups.append(r)
+        seen.add(r)
+    if dups:
+        errors.append("讨论纪要轮次重复：" + "、".join(f"第 {r} 轮" for r in dups))
+
+    # --- 轮次断档（只查最小~最大之间，不要求从第 1 轮接续）---
+    if len(rounds_unique) >= 2:
+        present = set(rounds_unique)
+        missing = [r for r in range(rounds_unique[0], rounds_unique[-1] + 1) if r not in present]
+        if missing:
+            errors.append("讨论纪要轮次断档：缺 " + "、".join(f"第 {r} 轮" for r in missing))
+
+    # --- state.json 与纪要最大轮号对账 ---
+    if rounds_unique:
+        if max_heading_round > current_round + 1:
+            errors.append(
+                f"state.json 轮次落后：计数第 {current_round} 轮 < 纪要最大第 {max_heading_round} 轮"
+                "（记录已脱节，请先补齐轮次账）"
+            )
+        elif current_round > max_heading_round + 1:
+            errors.append(
+                f"state.json 轮次超前：计数第 {current_round} 轮 > 纪要最大第 {max_heading_round} 轮 + 1"
+            )
+    elif current_round > 0:
+        errors.append(f"state.json 计到第 {current_round} 轮，但 minutes.md 没有任何轮次纪要")
+
+    # --- 需求规格状态未标 ---
     unmarked = spec_total - spec_open - spec_done
     if unmarked > 0:
-        warnings.append(f"需求规格有 {unmarked} 条未标状态（⬜/✅）——请按实测更新状态列")
+        errors.append(f"需求规格有 {unmarked} 条未标状态（⬜/✅）——请按实测更新状态列")
+
+    # --- 提醒 ---
+    if current_round == 0 and rounds > 0 and spec_total == 0:
+        notes.append("第 0 轮已有纪要但需求规格为空——零起点项目请整理 spec.md；已有项目轻量模式可忽略")
     if gap_total == 0:
-        warnings.append("差距清单为空——是否尚未完成 §0 顶级对标？（零起点项目先走 playbook §0A 第 0 轮）")
-    # 零起点项目可先有“第 0 轮”纪要，故允许纪要轮数 = 当前轮次 或 当前轮次 + 1
-    if current_round > 0 and not (current_round <= rounds <= current_round + 1):
-        warnings.append(f"讨论纪要与轮次计数不一致（纪要 {rounds} / 计数 {current_round}）")
+        notes.append("差距清单为空——是否尚未完成 §0 顶级对标？（零起点项目先走 playbook §0A 第 0 轮）")
     if gap_total > 0 and gap_open == 0 and evidence == 0:
-        warnings.append("差距已清零但无实证登记——请确认守卫测试是否落实")
+        notes.append("差距已清零但无实证登记——请确认守卫测试是否落实")
     if current_round > 0 and decisions == 0:
-        warnings.append("已进入轮次但无决策记录——分歧是否当场裁定并留痕？")
-    if warnings:
+        notes.append("已进入轮次但无决策记录——分歧是否当场裁定并留痕？")
+    if gate_total == 0:
+        notes.append("门禁账本为空——如门禁耗时尚无记录或全量门禁尚未执行，请在 gates.md 登记")
+
+    if errors:
+        print("  漂移（硬错误）：")
+        for e in errors:
+            print("    - " + e)
+    if notes:
         print("  提醒：")
-        for w in warnings:
+        for w in notes:
             print("    - " + w)
+    if gate_open:
+        print(f"  交付状态：未验收（有 {gate_open} 项门禁延期未还款）")
+        print("  门禁欠账：")
+        for row in gate_open_rows[:10]:
+            print("    - " + row)
+        if len(gate_open_rows) > 10:
+            print(f"    - … 另有 {len(gate_open_rows) - 10} 项")
+
+    if errors:
+        return 1
+    if gate_open:
+        return 2
     return 0
 
 

@@ -1,6 +1,7 @@
 ---
 name: iterative-refinement
-description: 把项目从零或从"能跑"迭代打磨成顶级项目的方法论与执行流程。两种用法：①从零起步的新项目——多角色专家讨论产出初始需求（第 0 轮），收敛成可验收的需求规格，经指令博弈定稿设计/代码后开工；②已开工的项目——先对标顶级/开源同类项目建立差距清单，再逐轮执行 取证 → 专家讨论并当场裁定 → 带守卫测试实施 → 自检四道门 → 对账 → 修正文档，直到差距清零。当用户提出"从零搭建/从 0 开始做一个系统""迭代完善""持续优化""对标顶级""查漏补缺""打磨细节""提升到顶级水准""做一轮迭代""补齐细节/边界/体验"，或需要先建立顶级对标基准再逐轮推进质量时使用。
+description: 把项目从零或从"能跑"迭代打磨成顶级项目的方法论与执行流程。两种用法：①从零起步的新项目——多角色专家讨论产出初始需求（第 0 轮），收敛成可验收的需求规格，经指令博弈定稿设计/代码后开工；②已开工的项目——先对标顶级/开源同类项目建立差距清单，再逐轮执行 取证 → 专家讨论并当场裁定 → 带守卫测试实施 → 自检门禁（本轮快检 + 节点全量） → 对账 → 修正文档，直到差距清零。当用户提出"从零搭建/从 0 开始做一个系统""迭代完善""持续优化""对标顶级""查漏补缺""打磨细节""提升到顶级水准""做一轮迭代""补齐细节/边界/体验"，或需要先建立顶级对标基准再逐轮推进质量时使用。
+agent_created: true
 ---
 
 # 自主迭代完善（Iterative Refinement）
@@ -43,7 +44,7 @@ AI 项目最大的短板不是大功能缺失，而是某个功能内部的细�
 ① 取证        找差距，先排除误报        → references/iteration-playbook.md §2
 ② 专家讨论    该不该做/怎么做/哪些不做  → references/iteration-playbook.md §3
 ③ 实施        指令博弈 + 守卫测试        → references/iteration-playbook.md §4
-④ 自检四道门  配置/数据/回归/产物抽读    → references/iteration-playbook.md §5
+④ 自检门禁    本轮快检 + 节点全量        → references/iteration-playbook.md §5
 ⑤ 对账        上轮承诺兑现或解释         → references/iteration-playbook.md §6
 ⑥ 修正文档    数字口径与代码实测同步     → references/iteration-playbook.md §6
 第 N+1 轮…… 直到差距清零 / 取证找不到新缺口
@@ -58,26 +59,35 @@ AI 项目最大的短板不是大功能缺失，而是某个功能内部的细�
 1. **缺口只能来自取证或对标**，禁止拍脑袋需求。**唯一例外是零起点的第 0 轮**：初始需求来自专家讨论（有归属、有裁定，来源登记为"初始专家讨论（第 0 轮）"）。进入迭代后每个缺口先判断是否误报——结论要能复现、能指向具体位置，才进入讨论。
 2. **分歧比一致更有价值**，但必须当场裁定并留痕（谁提出、裁定是什么、理由是什么）。
 3. **任何修复必须附带防复发测试（守卫测试）**，不允许"修完就走"。
-4. **每轮至少挑一个功能，用 §8 细节清单整表走查一遍**（见 `references/detail-checklist.md`）。
+4. **每轮按变更面/风险抽 §8 细节清单走查**，每个阶段至少一次整表走查（见 `references/detail-checklist.md`）。
 
 ---
 
 ## 记录体系（留痕 · 可对账）
 
-所有决策、实证、纪要必须落盘，否则无法对账。先用脚本在目标项目下脚手架记录目录：
+所有决策、实证、纪要必须落盘，否则无法对账。先用脚本在目标项目下脚手架记录目录。
+
+> 脚本位于**本技能目录**下（不在目标项目的 `scripts/` 里），从任意目录用完整路径调用：
+> `python <技能目录>/scripts/iteration_log.py <子命令> --project <项目目录>`。
 
 ```bash
-python scripts/iteration_log.py init --project <项目目录>
+python <技能目录>/scripts/iteration_log.py init --project <项目目录>
 ```
 
-生成 `.iteration-refinement/`，含：`spec.md`（需求规格）、`gap-list.md`（差距清单）、`out-of-scope.md`（明确不做）、`decisions.md`（决策记录 D##）、`evidence.md`（实证登记 ###）、`minutes.md`（讨论纪要）、`state.json`（轮次计数）。
+生成 `.iteration-refinement/`，含：`spec.md`（需求规格，仅零起点必填）、`gap-list.md`（差距清单）、`out-of-scope.md`（明确不做）、`decisions.md`（决策记录 D##）、`evidence.md`（实证登记 ###）、`minutes.md`（讨论纪要）、`gates.md`（门禁与延期账本）、`state.json`（轮次计数）。
+
+**两种记录模式**（详见 `references/records-templates.md`）：
+- **零起点**：第 0 轮先产出并定稿 `spec.md`，之后全套记录按轮登记；
+- **已有项目（允许轻量账本）**：`spec.md` 可留空不强制维护；可复用项目已有的账本文件（如 `HANDOFF.md` / `CHANGELOG.md`）作为工作记录，但轮次、门禁延期、差距闭环状态仍要能在 `.iteration-refinement/` 里被脚本核对到。
 
 其他子命令：
 
 ```bash
-python scripts/iteration_log.py status      --project <项目目录>   # 查看轮次与各类记录条数
-python scripts/iteration_log.py next-round  --project <项目目录>   # 轮次 +1 并输出新轮号
+python <技能目录>/scripts/iteration_log.py status      --project <项目目录>   # 查看轮次与各类记录条数，并检查账实是否一致
+python <技能目录>/scripts/iteration_log.py next-round  --project <项目目录>   # 轮次 +1 并输出新轮号
 ```
+
+`status` 是硬判据不是提示：记录与轮次漂移（轮次重复/断档、纪要最大轮号与 `state.json` 不符、`spec` 状态未标等）返回 `1`；记录一致但有未还款的门禁延期返回 `2`（交付状态：未验收）；只有账实一致且无门禁欠账才返回 `0`。**在 `status` 报漂移时继续开工 = 记录已失信，先补齐再继续。**
 
 格式规范与三类记录模板见 `references/records-templates.md`。零起点项目的初始讨论也走同一套记录，轮次记为"第 0 轮"（不调用 `next-round`，直接在 `minutes.md` 写 `## 第 0 轮`）。
 
@@ -91,7 +101,8 @@ python scripts/iteration_log.py next-round  --project <项目目录>   # 轮次 
 - 能力 × 入口无悬空（无"有能力无入口 / 有入口无能力"）；
 - 流程断点清零；
 - 日志零失败；
-- 候选池清零。
+- 候选池清零；
+- 门禁延期清零（`gates.md` 无未还款项；有延期时交付状态一律是「未验收」）。
 
 ---
 
@@ -99,8 +110,8 @@ python scripts/iteration_log.py next-round  --project <项目目录>   # 轮次 
 
 | 文件 | 内容 | 何时读 |
 |------|------|--------|
-| `references/iteration-playbook.md` | §0 顶级对标、§0A 零起点启动（第 0 轮，含需求规格）、§1 流程总览、§2 取证手段、§3 专家讨论、§4 指令博弈+守卫测试、§5 自检四道门、§6 对账与文档同步、§7 退出条件、§7A 收官判定 | 零起点先读 §0A；执行任一步骤前 |
-| `references/detail-checklist.md` | §8 功能细节检查清单（A 操作反馈 / B 状态完备 / C 异常路径 / D 入口与出口 / E 体验细节 / F 信息呈现 / G 一致性） | 每轮至少整表走查一个功能 |
+| `references/iteration-playbook.md` | §0 顶级对标、§0A 零起点启动（第 0 轮，含需求规格）、§1 流程总览、§2 取证手段、§3 专家讨论、§4 指令博弈+守卫测试、§5 自检门禁（分层执行 + 耗时预算）、§6 对账与文档同步、§7 退出条件、§7A 收官判定 | 零起点先读 §0A；执行任一步骤前 |
+| `references/detail-checklist.md` | §8 功能细节检查清单（A 操作反馈 / B 状态完备 / C 异常路径 / D 入口与出口 / E 体验细节 / F 信息呈现 / G 一致性） | 每轮按变更面抽表、阶段内整表走查 |
 | `references/records-templates.md` | §9 记录体系与模板（含需求规格）、§10 每轮自查清单 | 登记需求规格/决策/实证/纪要、每轮收尾时 |
 | `scripts/iteration_log.py` | 记录目录脚手架与状态统计 | 每轮开工/收尾 |
 
